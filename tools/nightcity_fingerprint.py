@@ -28,6 +28,11 @@ button { background: #14141f; color: #fcee0a; border: 1px solid #fcee0a;
 button:hover { background: #fcee0a; color: #0a0a0f; }
 button:disabled { color: #55556a; border-color: #33334a; background: #101018; }
 .log { color: #8a8aa3; font-family: "JetBrains Mono", monospace; font-size: 11px; }
+.big { font-size: 34px; font-weight: bold; letter-spacing: 1px; }
+.big-wait { color: #00f0ff; }
+.big-lift { color: #fcee0a; }
+.big-ok { color: #39ff6a; }
+.big-err { color: #ff003c; }
 """
 
 
@@ -60,6 +65,10 @@ class FingerprintApp(Gtk.Application):
         sub = Gtk.Label(label="SYNAPTICS 06CB:00A2 · DRIVER VFS0090 PATCHADO · FREEBSD")
         sub.add_css_class("subtitle"); sub.set_xalign(0)
         box.append(sub)
+
+        self.big = Gtk.Label(label="PRONTO")
+        self.big.add_css_class("big"); self.big.set_xalign(0)
+        box.append(self.big)
 
         self.status = Gtk.Label(
             label="Pronto. O cadastro pede o indicador direito 5 vezes.")
@@ -95,6 +104,14 @@ class FingerprintApp(Gtk.Application):
     def set_status(self, text):
         GLib.idle_add(self.status.set_label, text)
 
+    def set_big(self, text, cls="big-wait"):
+        def _set():
+            for c in ("big-wait", "big-lift", "big-ok", "big-err"):
+                self.big.remove_css_class(c)
+            self.big.add_css_class(cls)
+            self.big.set_label(text)
+        GLib.idle_add(_set)
+
     def add_log(self, line):
         def _add():
             lines = (self.log.get_label() + "\n" + line).strip().split("\n")
@@ -116,12 +133,12 @@ class FingerprintApp(Gtk.Application):
         self.btn_verify.set_sensitive(False)
         self.set_status("Abrindo o sensor..." if mode == "enroll"
                         else "Abrindo o sensor para testar...")
-        threading.Thread(target=self.run, args=(mode,), daemon=True).start()
+        threading.Thread(target=self.run_mode, args=(mode,), daemon=True).start()
 
-    def run(self, mode):
+    def run_mode(self, mode):
         try:
             self.proc = subprocess.Popen(
-                ["doas", f"{BUILD}/{mode}"],
+                ["doas", "stdbuf", "-oL", "-eL", f"{BUILD}/{mode}"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, bufsize=1)
             # dedo 6 = indicador direito; verify tambem responde "n" ao repetir
@@ -133,31 +150,41 @@ class FingerprintApp(Gtk.Application):
                     continue
                 self.add_log(line)
                 if "Scan your finger now" in line:
-                    self.set_status("Encosta o indicador direito no leitor...")
+                    self.set_big("ENCOSTA O DEDO", "big-wait")
+                    self.set_status("Indicador direito, bem no centro do leitor. "
+                                    "Segura ate o aviso mudar.")
                 elif "stage" in line and "passed" in line:
                     self.stages_done += 1
                     self.mark_stage(self.stages_done)
                     if self.stages_done < TOTAL_STAGES:
+                        self.set_big("LEVANTA O DEDO", "big-lift")
                         self.set_status(
-                            f"Etapa {self.stages_done} de {TOTAL_STAGES} ok. "
-                            "Tira o dedo e encosta de novo, variando o angulo.")
+                            f"Etapa {self.stages_done} de {TOTAL_STAGES} ok! "
+                            "Levanta o dedo... e encosta de novo, variando o angulo.")
+                        GLib.timeout_add_seconds(
+                            2, lambda: self.set_big("ENCOSTA DE NOVO", "big-wait"))
                 elif "failed with error" in line:
-                    self.set_status("Essa leitura falhou. Encosta de novo, "
-                                    "com o dedo bem no centro do leitor.")
+                    self.set_big("LEVANTA E TENTA DE NOVO", "big-err")
+                    self.set_status("Essa leitura falhou. Levanta o dedo e "
+                                    "encosta de novo, bem no centro do leitor.")
                 elif "successfully enrolled" in line.lower() or \
                         "enroll complete" in line.lower():
                     self.mark_stage(TOTAL_STAGES)
                     self.set_status("Cadastro completo. Teu dedo agora "
                                     "abre o thinkpad.")
                 elif line == "MATCH!":
-                    self.set_status("MATCH! O sensor reconheceu teu dedo.")
+                    self.set_big("MATCH!", "big-ok")
+                    self.set_status("O sensor reconheceu teu dedo.")
                 elif line == "NO MATCH!":
-                    self.set_status("Nao reconheceu. Tenta de novo, dedo no centro.")
+                    self.set_big("NAO RECONHECEU", "big-err")
+                    self.set_status("Levanta o dedo e tenta de novo, dedo no centro.")
                 elif "Time to verify" in line:
-                    self.set_status("Encosta o indicador direito no leitor...")
+                    self.set_big("ENCOSTA O DEDO", "big-wait")
+                    self.set_status("Indicador direito, bem no centro do leitor.")
             self.proc.wait()
             if mode == "enroll" and self.stages_done >= TOTAL_STAGES:
-                self.set_status("Cadastro completo. Teu dedo agora abre o thinkpad.")
+                self.set_big("CADASTRO COMPLETO", "big-ok")
+                self.set_status("Teu dedo agora abre o thinkpad. Testa em TESTAR LEITURA.")
             elif self.proc.returncode not in (0, None) and self.stages_done == 0:
                 self.set_status("Algo falhou antes da leitura. Olha o log abaixo.")
         except Exception as e:  # noqa: BLE001
