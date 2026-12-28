@@ -1,0 +1,94 @@
+/* Realce de cristas por banco de filtros de Gabor orientados.
+ * Port do prototipo em tools/enhance_test.py: score BZ3 entre
+ * cadastro e leitura do mesmo dedo foi de 0 para ~12. */
+static void
+gabor_112 (unsigned char *img)
+{
+  const int W = VFS_IMAGE_SIZE, H = VFS_IMAGE_SIZE;
+  static double norm[112 * 112], gx[112 * 112], gy[112 * 112];
+  static double gxx[112 * 112], gyy[112 * 112], gxy[112 * 112];
+  static double orient[112 * 112], out[112 * 112];
+  double mean = 0, var = 0;
+  for (int i = 0; i < W * H; i++) mean += img[i];
+  mean /= W * H;
+  for (int i = 0; i < W * H; i++) var += (img[i] - mean) * (img[i] - mean);
+  double sd = sqrt (var / (W * H)) + 1e-6;
+  for (int i = 0; i < W * H; i++) norm[i] = (img[i] - mean) / sd;
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++)
+      {
+        int xm = x > 0 ? x - 1 : x, xp = x < W - 1 ? x + 1 : x;
+        int ym = y > 0 ? y - 1 : y, yp = y < H - 1 ? y + 1 : y;
+        gx[y * W + x] = (norm[y * W + xp] - norm[y * W + xm]) / (xp - xm);
+        gy[y * W + x] = (norm[yp * W + x] - norm[ym * W + x]) / (yp - ym);
+      }
+  for (int i = 0; i < W * H; i++)
+    {
+      gxx[i] = gx[i] * gx[i]; gyy[i] = gy[i] * gy[i]; gxy[i] = gx[i] * gy[i];
+    }
+  /* suaviza tensores 9x9 */
+  static double tmp[112 * 112];
+  double *tensors[3] = { gxx, gyy, gxy };
+  for (int t = 0; t < 3; t++)
+    {
+      for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+          {
+            double sum = 0;
+            for (int dy = -4; dy <= 4; dy++)
+              for (int dx = -4; dx <= 4; dx++)
+                {
+                  int yy = y + dy < 0 ? 0 : (y + dy >= H ? H - 1 : y + dy);
+                  int xx = x + dx < 0 ? 0 : (x + dx >= W ? W - 1 : x + dx);
+                  sum += tensors[t][yy * W + xx];
+                }
+            tmp[y * W + x] = sum / 81;
+          }
+      memcpy (tensors[t], tmp, sizeof (tmp));
+    }
+  for (int i = 0; i < W * H; i++)
+    orient[i] = 0.5 * atan2 (2 * gxy[i], gxx[i] - gyy[i]) + M_PI / 2;
+  for (int i = 0; i < W * H; i++) out[i] = 0;
+  const double freq = 1.0 / 9.0;
+  const int S = 17, R = S / 2;
+  for (int deg = 0; deg < 180; deg += 15)
+    {
+      double theta = deg * M_PI / 180;
+      double kernel[17 * 17];
+      for (int y = -R; y <= R; y++)
+        for (int x = -R; x <= R; x++)
+          {
+            double xt = x * cos (theta) + y * sin (theta);
+            double yt = -x * sin (theta) + y * cos (theta);
+            kernel[(y + R) * S + x + R] =
+              exp (-(xt * xt / 32 + yt * yt / 32)) *
+              cos (2 * M_PI * freq * xt);
+          }
+      for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+          {
+            double diff = fmod (orient[y * W + x] - theta + M_PI / 2, M_PI);
+            if (diff < 0) diff += M_PI;
+            if (fabs (diff - M_PI / 2) >= 7.5 * M_PI / 180)
+              continue;
+            double conv = 0;
+            for (int dy = -R; dy <= R; dy++)
+              for (int dx = -R; dx <= R; dx++)
+                {
+                  int yy = y + dy < 0 ? 0 : (y + dy >= H ? H - 1 : y + dy);
+                  int xx = x + dx < 0 ? 0 : (x + dx >= W ? W - 1 : x + dx);
+                  conv += kernel[(dy + R) * S + dx + R] * norm[yy * W + xx];
+                }
+            out[y * W + x] = conv;
+          }
+    }
+  double mn = out[0], mx = out[0];
+  for (int i = 0; i < W * H; i++)
+    {
+      if (out[i] < mn) mn = out[i];
+      if (out[i] > mx) mx = out[i];
+    }
+  for (int i = 0; i < W * H; i++)
+    img[i] = (unsigned char) (255 - (out[i] - mn) / (mx - mn + 1e-6) * 255);
+}
+

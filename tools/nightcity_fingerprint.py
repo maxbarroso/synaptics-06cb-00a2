@@ -28,7 +28,9 @@ FINGERS = [
 ]
 
 CSS = b"""
-window { background: #0a0a0f; }
+window { background-color: #0a0a0f;
+         background-image: url("file:///home/max/fingerprint-driver/tools/hand_wide.jpg");
+         background-size: cover; background-position: center; }
 label { color: #e8e8f0; font-family: Rajdhani, sans-serif; }
 .title { color: #fcee0a; font-size: 26px; font-weight: bold; letter-spacing: 2px; }
 .subtitle { color: #00f0ff; font-size: 13px; letter-spacing: 1px; }
@@ -96,7 +98,7 @@ class FingerprintApp(Gtk.Application):
         self.db = load_db()
         try:
             self.hand_pixbuf = GdkPixbuf.Pixbuf.new_from_file(
-                "/home/max/fingerprint-driver/tools/hand_art.jpg")
+                "/home/max/fingerprint-driver/tools/hand_wide.jpg")
         except Exception:
             self.hand_pixbuf = None
 
@@ -110,9 +112,9 @@ class FingerprintApp(Gtk.Application):
 
         win = Gtk.ApplicationWindow(application=self,
                                     title="Night City // Fingerprint")
-        win.set_default_size(620, 700)
+        win.set_default_size(620, 760)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        box.set_margin_top(24); box.set_margin_bottom(24)
+        box.set_margin_top(14); box.set_margin_bottom(14)
         box.set_margin_start(32); box.set_margin_end(32)
         win.set_child(box)
 
@@ -142,7 +144,7 @@ class FingerprintApp(Gtk.Application):
 
         self.drawing = Gtk.DrawingArea()
         self.drawing.set_content_width(260)
-        self.drawing.set_content_height(300)
+        self.drawing.set_content_height(210)
         self.drawing.set_halign(Gtk.Align.CENTER)
         self.drawing.set_draw_func(self.draw_scene)
         box.append(self.drawing)
@@ -174,6 +176,17 @@ class FingerprintApp(Gtk.Application):
         self.btn_verify.connect("clicked", lambda *_: self.start("verify"))
         buttons.append(self.btn_verify)
         box.append(buttons)
+
+        self.thumbs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.thumbs.set_halign(Gtk.Align.CENTER)
+        self.thumb_pics = []
+        for _ in range(6):
+            pic = Gtk.Picture()
+            pic.set_size_request(72, 72)
+            pic.set_content_fit(Gtk.ContentFit.COVER)
+            self.thumbs.append(pic)
+            self.thumb_pics.append(pic)
+        box.append(self.thumbs)
 
         self.log = Gtk.Label(label="")
         self.log.add_css_class("log"); self.log.set_xalign(0)
@@ -236,8 +249,8 @@ class FingerprintApp(Gtk.Application):
     def draw_scene(self, area, cr, width, height):
         cx = width / 2
         r, g, b = COLORS[self.scan_state]
-        cr.set_source_rgb(0.04, 0.04, 0.06)
-        cr.paint()
+        if self.zoom == 0.0:
+            return
         if self.zoom < 1.0:
             self.draw_hand_zoom(cr, width, height)
             return
@@ -278,11 +291,11 @@ class FingerprintApp(Gtk.Application):
 
     # ponta de cada dedo na imagem de referencia (fracao x, y)
     REF_FINGERTIPS = {
-        0: (0.210, 0.470), 5: (0.210, 0.470),   # polegar
-        1: (0.375, 0.255), 6: (0.375, 0.255),   # indicador
-        2: (0.505, 0.215), 7: (0.505, 0.215),   # medio
-        3: (0.615, 0.245), 8: (0.615, 0.245),   # anelar
-        4: (0.725, 0.345), 9: (0.725, 0.345),   # minimo
+        0: (0.445, 0.505), 5: (0.445, 0.505),   # polegar
+        1: (0.482, 0.375), 6: (0.482, 0.375),   # indicador
+        2: (0.505, 0.360), 7: (0.505, 0.360),   # medio
+        3: (0.528, 0.375), 8: (0.528, 0.375),   # anelar
+        4: (0.550, 0.425), 9: (0.550, 0.425),   # minimo
     }
 
     def draw_hand_zoom(self, cr, width, height):
@@ -553,6 +566,23 @@ class FingerprintApp(Gtk.Application):
                     bx.add_css_class("stage-done")
         GLib.idle_add(_mark)
 
+    def refresh_thumbs(self):
+        def _refresh():
+            import glob
+            files = sorted(glob.glob("/tmp/nightcity-scan-*.pgm"))[-6:]
+            for i, pic in enumerate(self.thumb_pics):
+                if i < len(files):
+                    try:
+                        from gi.repository import GdkPixbuf
+                        pb = GdkPixbuf.Pixbuf.new_from_file_at_size(
+                            files[i], 72, 72)
+                        pic.set_pixbuf(pb)
+                    except Exception:
+                        pic.set_filename(files[i])
+                else:
+                    pic.set_filename(None)
+        GLib.idle_add(_refresh)
+
     # ---------- execucao ----------
     def start(self, mode):
         user, finger_idx = self.current_profile()
@@ -576,6 +606,11 @@ class FingerprintApp(Gtk.Application):
                          args=(mode, user, finger_idx), daemon=True).start()
 
     def run_mode(self, mode, user, finger_idx):
+        import glob, os
+        files = glob.glob("/tmp/nightcity-scan-*.pgm")
+        if files:
+            subprocess.run(["doas", "rm", "-f"] + files)
+        self.refresh_thumbs()
         workdir = profile_dir(user, finger_idx)
         try:
             self.proc = subprocess.Popen(
@@ -587,7 +622,9 @@ class FingerprintApp(Gtk.Application):
                 f"\n{finger_idx}\n" if mode == "enroll"
                 else f"{finger_idx}\nn\n")
             self.proc.stdin.flush()
+            logf = open("/tmp/nightcity-run.log", "a")
             for line in self.proc.stdout:
+                logf.write(line); logf.flush()
                 line = line.strip()
                 if not line:
                     continue
@@ -617,6 +654,23 @@ class FingerprintApp(Gtk.Application):
                     continue
                 if "Verified finger" in line:
                     self.add_log(line.split("DEBUG:")[-1].strip())
+                    self.refresh_thumbs()
+                    if "no-match" not in line and "match" in line:
+                        self.set_scan_state("ok", check=True)
+                        self.set_big("OK! DEDO CADASTRADO", "big-ok")
+                        self.set_status(
+                            "Leitura aprovada: esse e o "
+                            f"{FINGERS[finger_idx][1].lower()} "
+                            f"cadastrado de {user}.")
+                    if "no-match" in line:
+                        self.set_scan_state("err")
+                        self.set_big("DEDO NAO CADASTRADO", "big-err")
+                        self.set_status(
+                            "Essa leitura nao bate com o cadastro. O dedo "
+                            "no leitor e o "
+                            f"{FINGERS[finger_idx][1].lower()} cadastrado "
+                            f"de {user}? Confere o dedo e tenta de novo, "
+                            "bem no centro.")
                     continue
                 if "DEBUG" in line or "WARNING" in line or \
                         "LIBUSB" in line:
@@ -631,6 +685,7 @@ class FingerprintApp(Gtk.Application):
                 elif "stage" in line and "passed" in line:
                     self.stages_done += 1
                     self.mark_stage(self.stages_done)
+                    self.refresh_thumbs()
                     if self.stages_done < TOTAL_STAGES:
                         self.set_scan_state("ok", check=True)
                         self.set_big(
