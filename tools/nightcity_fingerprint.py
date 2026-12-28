@@ -20,6 +20,12 @@ DATA_DIR = os.path.expanduser("~/.local/share/nightcity-fingerprint")
 DB_FILE = os.path.join(DATA_DIR, "users.json")
 TOTAL_STAGES = 5
 
+FPRINTD_FINGERS = [
+    "left-thumb", "left-index-finger", "left-middle-finger",
+    "left-ring-finger", "left-little-finger", "right-thumb",
+    "right-index-finger", "right-middle-finger", "right-ring-finger",
+    "right-little-finger",
+]
 FINGERS = [
     (0, "Polegar esquerdo"), (1, "Indicador esquerdo"),
     (2, "Medio esquerdo"), (3, "Anelar esquerdo"), (4, "Minimo esquerdo"),
@@ -600,8 +606,8 @@ class FingerprintApp(Gtk.Application):
         self.btn_enroll.set_sensitive(False)
         self.btn_verify.set_sensitive(False)
         self.set_scan_state("wait")
-        self.set_big("ABRINDO SENSOR", "big-wait")
-        self.set_status(f"Abrindo o sensor para {user}...")
+        self.set_big("ENCOSTA O DEDO", "big-wait")
+        self.set_status(f"{FINGERS[finger_idx][1]} de {user}, bem no centro do leitor.")
         threading.Thread(target=self.run_mode,
                          args=(mode, user, finger_idx), daemon=True).start()
 
@@ -612,21 +618,53 @@ class FingerprintApp(Gtk.Application):
             subprocess.run(["doas", "rm", "-f"] + files)
         self.refresh_thumbs()
         workdir = profile_dir(user, finger_idx)
+        cmd = (["stdbuf", "-oL", "-eL", "fprintd-enroll",
+                "-f", FPRINTD_FINGERS[finger_idx], user]
+               if mode == "enroll" else
+               ["stdbuf", "-oL", "-eL", "fprintd-verify",
+                "-f", FPRINTD_FINGERS[finger_idx], user])
         try:
             self.proc = subprocess.Popen(
-                ["doas", "stdbuf", "-oL", "-eL", f"{BUILD}/{mode}"],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, bufsize=1,
                 cwd=workdir)
-            self.proc.stdin.write(
-                f"\n{finger_idx}\n" if mode == "enroll"
-                else f"{finger_idx}\nn\n")
-            self.proc.stdin.flush()
             logf = open("/tmp/nightcity-run.log", "a")
             for line in self.proc.stdout:
                 logf.write(line); logf.flush()
                 line = line.strip()
                 if not line:
+                    continue
+                if "Enrolling" in line or "Verify" in line and "finger" in line:
+                    self.set_scan_state("wait")
+                    self.set_big("ENCOSTA O DEDO", "big-wait")
+                    self.set_status(f"{FINGERS[finger_idx][1]} de {user}, "
+                                    "bem no centro do leitor.")
+                    continue
+                if "enroll-stage-passed" in line:
+                    self.stages_done += 1
+                    self.mark_stage(self.stages_done)
+                    self.refresh_thumbs()
+                    self.set_scan_state("ok", check=True)
+                    self.set_big(f"ETAPA {self.stages_done} DE 5 OK!", "big-ok")
+                    self.set_status("Levanta o dedo... e encosta de novo, "
+                                    "variando o angulo.")
+                    continue
+                if "enroll-completed" in line:
+                    self.stages_done = TOTAL_STAGES
+                    self.mark_stage(TOTAL_STAGES)
+                    self.refresh_thumbs()
+                    continue
+                if "verify-match" in line:
+                    self.refresh_thumbs()
+                    self.set_scan_state("ok", check=True)
+                    self.set_big("OK! DEDO CADASTRADO", "big-ok")
+                    self.set_status("Leitura aprovada pelo fprintd.")
+                    continue
+                if "verify-no-match" in line:
+                    self.refresh_thumbs()
+                    self.set_scan_state("err")
+                    self.set_big("DEDO NAO CADASTRADO", "big-err")
+                    self.set_status("Essa leitura nao bate com o cadastro.")
                     continue
                 if "Finger on sensor" in line:
                     self.capture = None
