@@ -1,0 +1,15 @@
+# Referências de terceiros (clones locais para estudo, não redistribuir)
+refs/
+
+# Capturas e templates de digital: nunca versionar
+captures/
+*.pgm
+*.png
+*template*
+
+# Blobs proprietários extraídos localmente, se algum dia existirem
+*.bin
+*.blob
+
+__pycache__/
+*.pyc
